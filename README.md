@@ -68,7 +68,7 @@
 1. 在浏览器（Chrome / Edge / Firefox 等）中安装用户脚本管理器扩展，例如 [Tampermonkey](https://www.tampermonkey.net/)、[Violentmonkey](https://violentmonkey.github.io/) 或 [ScriptCat](https://docs.scriptcat.org/)。
 2. 通过以下任一方式安装脚本：
    - **GitHub 直接安装**：点击 [yuketang-helper.user.js](https://raw.githubusercontent.com/DANZIPIZI/yuketang-jiaoben-mod/main/yuketang-helper.user.js)（安装脚本管理器后会自动弹出安装确认页）。
-   - **Greasy Fork 安装**：前往本脚本的 Greasy Fork 发布页一键安装。
+   - **Greasy Fork 安装（推荐）**：前往 [Greasy Fork 发布页 (#612374)](https://greasyfork.org/zh-CN/scripts/612374) 一键安装。
 3. **重要提示**：如果你此前安装过原版「雨课堂刷课助手」或其他同类型脚本，**请先禁用或卸载原版**，不要同时启用多个雨课堂刷课脚本，以免互相干扰或出现停止按钮失效。
 
 ---
