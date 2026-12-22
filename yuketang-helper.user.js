@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         雨课堂刷课助手（未完成队列与PPT增强版）
 // @namespace    https://github.com/DANZIPIZI/yuketang-jiaoben-mod
-// @version      3.0.16
-// @description  基于 Niuwh/yuketang-jiaoben 二次修改：支持雨课堂“未完成”列表逐项处理、PPT 自动翻阅（1.5s/页）与原生进度上报、内嵌视频播放、已完成跳过与异常自动恢复
+// @version      3.0.17
+// @description  基于 Niuwh/yuketang-jiaoben 二次修改：支持雨课堂“未完成”列表逐项处理，可选只处理“计分”项并跳过选学；PPT 自动翻阅（1.5s/页）与原生进度上报、内嵌视频播放、已完成跳过与异常自动恢复
 // @author       DANZIPIZI（改自风之子）
 // @license      GPL-3.0-only
 // @homepageURL  https://github.com/DANZIPIZI/yuketang-jiaoben-mod
@@ -50,7 +50,7 @@
 
   // ---- 脚本配置，用户可修改 ----
   const Config = {
-    version: '3.0.16',    // 版本号
+    version: '3.0.17',    // 版本号
     playbackRate: 2,      // 视频播放倍速
     pptInterval: 1500,    // PPT每页停留时间（毫秒）
     unfinishedRefreshDelay: 1500,  // 完成后未完成列表尚未同步时，每次自动刷新前的等待（毫秒）
@@ -344,6 +344,7 @@
       const conf = {
         autoAI: saved.autoAI ?? false,
         autoComment: saved.autoComment ?? false,
+        onlyScore: saved.onlyScore ?? false,
       };
       localStorage.setItem(Config.storageKeys.feature, JSON.stringify(conf));
       return conf;
@@ -660,6 +661,12 @@
                 </div>
               </div>
               <div class="body">
+                <div class="form-item" style="margin-bottom:8px;padding-bottom:4px;border-bottom:1px solid #eee;">
+                  <label class="checkbox-label" style="font-weight:bold;">
+                    <input type="checkbox" id="feature_only_score">
+                    只自动刷“计分”项（跳过选学）
+                  </label>
+                </div>
                 <ul class="info" id="info">
                   <li>⭐ <strong>脚本来源：</strong>改自 Niuwh/yuketang-jiaoben（风之子），遵循 GPL-3.0 开源协议</li>
                   <li>🤖 <strong>支持模型：</strong>DeepSeek、Kimi(Moonshot)、通义千问、OpenAI、Claude(Anthropic)</li>
@@ -745,6 +752,7 @@
       authMethodSelect: doc.getElementById('auth_method'),
       featureAutoAI: doc.getElementById('feature_auto_ai'),
       featureAutoComment: doc.getElementById('feature_auto_comment'),
+      featureOnlyScore: doc.getElementById('feature_only_score'),
       minimality: doc.getElementById('minimality'),
       question: doc.getElementById('question'),
       miniBasic: doc.getElementById('mini-basic')
@@ -849,9 +857,20 @@
       const saved = Store.getFeatureConf();
       ui.featureAutoAI.checked = saved.autoAI;
       ui.featureAutoComment.checked = saved.autoComment;
+      ui.featureOnlyScore.checked = saved.onlyScore;
     };
     loadAIConf();
     loadFeatureConf();
+    ui.featureOnlyScore.addEventListener('change', () => {
+      Store.setFeatureConf({
+        autoAI: ui.featureAutoAI.checked,
+        autoComment: ui.featureAutoComment.checked,
+        onlyScore: ui.featureOnlyScore.checked
+      });
+      log(ui.featureOnlyScore.checked
+        ? '✅ 已开启：未完成列表只处理“计分”项，选学项会跳过'
+        : '已关闭“只刷计分项”：选学和计分项都会处理');
+    });
     ui.btnSetting.onclick = () => {
       loadAIConf();
       loadFeatureConf();
@@ -871,7 +890,8 @@
       Store.setAIConf(conf);
       const featureConf = {
         autoAI: ui.featureAutoAI.checked,
-        autoComment: ui.featureAutoComment.checked
+        autoComment: ui.featureAutoComment.checked,
+        onlyScore: ui.featureOnlyScore.checked
       };
       Store.setFeatureConf(featureConf);
       ui.settings.style.display = 'none';
@@ -2294,9 +2314,12 @@ ${ocrText}
         const titleElement = element.querySelector('.unfinished-study__item-title');
         const typeElement = element.querySelector('.unfinished-study__type-text');
         const statusElement = element.querySelector('.unfinished-study__item-status');
+        const scoreTag = element.querySelector('.unfinished-study__score-tag');
         const arrow = element.querySelector('.unfinished-study__arrow');
         const title = this.normalizeText(titleElement?.innerText ?? titleElement?.textContent ?? '');
         const type = this.normalizeText(typeElement?.innerText ?? typeElement?.textContent ?? '');
+        // 雨课堂只在 is_score=true 的条目上渲染 .unfinished-study__score-tag（文案“计分”）；其余即选学/非计分项
+        const scored = Boolean(scoreTag);
         const rawKey = String(titleElement?.getAttribute('data-title-key') || '').trim();
         let key = rawKey || `fallback:${type}|${title}|${index}`;
         if (usedKeys.has(key)) {
@@ -2312,7 +2335,7 @@ ${ocrText}
           statusElement.classList.contains('unfinished-study__item-status--done')
           || statusElement.classList.contains('unfinished-study__item-status--success')
         ));
-        items.push({ key, title, type, locked, done, element, arrow, index });
+        items.push({ key, title, type, scored, locked, done, element, arrow, index });
       });
       return items;
     }
@@ -2344,7 +2367,8 @@ ${ocrText}
       if (StopGate.isStopped()) return;
       const classroomId = Utils.getCurrentClassroomId() || location.pathname;
       Store.setPendingAutoStart(Utils.getCurrentClassroomId(), location.href);
-      this.panel.log('检测到雨课堂“未完成”学习列表，开始按列表逐项处理');
+      const onlyScoreAtStart = Boolean(Store.getFeatureConf().onlyScore);
+      this.panel.log(`检测到雨课堂“未完成”学习列表，开始按列表逐项处理${onlyScoreAtStart ? '（已勾选：只刷计分项，跳过选学）' : '（计分项和选学项都处理）'}`);
 
       let state = Store.getUnfinishedQueue();
       if (!state || String(state.classroomId) !== String(classroomId)) {
@@ -2382,6 +2406,7 @@ ${ocrText}
         }
         state.listRecoveries = 0;
         const items = ready.items || [];
+        const onlyScore = Boolean(Store.getFeatureConf().onlyScore);
 
         // 严格顺序闸门：上一项必须在列表里消失（或标记完成）才能进入下一项
         if (state.current) {
@@ -2393,6 +2418,10 @@ ${ocrText}
             state.skipped = state.skipped.filter(key => key !== previous.key);
             Store.setUnfinishedQueue(state);
             this.panel.log(`✅ 未完成列表已刷新并确认完成：${previous.type ? `[${previous.type}] ` : ''}${previous.title || previous.key}`);
+          } else if (onlyScore && !stillThere.scored) {
+            state.current = null;
+            Store.setUnfinishedQueue(state);
+            this.panel.log(`⏭️ 已开启“只刷计分项”，停止处理尚未完成的选学项：${previous.title || previous.key}`);
           } else if (stillThere.locked) {
             state.current = null;
             if (!state.skipped.includes(previous.key)) state.skipped.push(previous.key);
@@ -2460,12 +2489,20 @@ ${ocrText}
           }
         }
 
-        const candidates = items.filter(item => !item.locked && !item.done);
+        const unlocked = items.filter(item => !item.locked && !item.done);
+        const candidates = onlyScore ? unlocked.filter(item => item.scored) : unlocked;
         if (!candidates.length) {
           const completedCount = state.completed.length;
-          this.panel.log(completedCount
-            ? `🎉 未完成列表已处理完毕，本轮确认完成 ${completedCount} 项`
-            : '未完成列表当前没有待处理任务');
+          if (onlyScore) {
+            const electiveCount = unlocked.filter(item => !item.scored).length;
+            this.panel.log(electiveCount > 0
+              ? `✅ 已开启“只刷计分项”：计分项已处理完，跳过 ${electiveCount} 个选学/非计分项`
+              : '✅ 已开启“只刷计分项”：未完成列表中没有待处理的计分项');
+          } else {
+            this.panel.log(completedCount
+              ? `🎉 未完成列表已处理完毕，本轮确认完成 ${completedCount} 项`
+              : '未完成列表当前没有待处理任务');
+          }
           break;
         }
 
