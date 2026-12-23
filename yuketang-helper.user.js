@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         雨课堂刷课助手（未完成队列与PPT增强版）
 // @namespace    https://github.com/DANZIPIZI/yuketang-jiaoben-mod
-// @version      3.0.18
+// @version      3.0.19
 // @description  基于 Niuwh/yuketang-jiaoben 二次修改：支持雨课堂“未完成”列表逐项处理，可选只处理“计分”项并跳过选学，自动跳过“上课中”的课堂；PPT 自动翻阅（1.5s/页）与原生进度上报、内嵌视频播放、已完成跳过与异常自动恢复
 // @author       DANZIPIZI（改自风之子）
 // @license      GPL-3.0-only
@@ -50,7 +50,7 @@
 
   // ---- 脚本配置，用户可修改 ----
   const Config = {
-    version: '3.0.18',    // 版本号
+    version: '3.0.19',    // 版本号
     playbackRate: 2,      // 视频播放倍速
     pptInterval: 1500,    // PPT每页停留时间（毫秒）
     unfinishedRefreshDelay: 1500,  // 完成后未完成列表尚未同步时，每次自动刷新前的等待（毫秒）
@@ -64,6 +64,7 @@
       pendingAutoStart: 'ykt_pending_auto_start',
       unfinishedQueue: 'ykt_unfinished_queue', // “未完成”列表逐项处理的断点
       queueTabResume: 'ykt_queue_tab_resume', // 仅当前标签页有效的队列续跑标记
+      userArmed: 'ykt_user_armed_v1', // 只有用户在本标签页亲手点击“开始刷课”才授予的启动许可
       stopSignal: 'ykt_local_stop_signal' // 同标签页所有助手实例共享的停止信号
     }
   };
@@ -399,6 +400,13 @@
     },
     hasQueueTabResume() {
       return sessionStorage.getItem(Config.storageKeys.queueTabResume) === '1';
+    },
+    setUserArmed(active = true) {
+      if (active) sessionStorage.setItem(Config.storageKeys.userArmed, '1');
+      else sessionStorage.removeItem(Config.storageKeys.userArmed);
+    },
+    hasUserArmed() {
+      return sessionStorage.getItem(Config.storageKeys.userArmed) === '1';
     },
     markUnfinishedTargetResult(completed) {
       const state = this.getUnfinishedQueue();
@@ -906,6 +914,7 @@
       Store.clearPendingAutoStart();
       Store.clearUnfinishedQueue();
       Store.setQueueTabResume(false);
+      Store.setUserArmed(false);
       ui.btnStart.innerText = '已停止，刷新后可重开';
       log('已停止并清除当前课程的刷课进度缓存');
     };
@@ -916,25 +925,27 @@
       Store.clearPendingAutoStart();
       Store.clearUnfinishedQueue();
       Store.setQueueTabResume(false);
+      Store.setUserArmed(false);
       log('已停止刷课，页面即将刷新');
       window.parent.location.reload();
     };
 
-    // 重新加载：重建自动恢复标记后刷新页面，刷新后自动恢复刷课（停止后点击同样生效）
+    // 重新加载：只刷新页面；已手动开始且仍在运行才继续，已停止时不会自行恢复
     ui.btnReload.onclick = () => {
       StopGate.reset();
-      Store.setPendingAutoStart(Utils.getCurrentClassroomId());
-      log('正在重新加载脚本...');
+      if (Store.hasUserArmed()) Store.setPendingAutoStart(Utils.getCurrentClassroomId());
+      log(Store.hasUserArmed() ? '正在重新加载脚本，继续当前已授权的任务...' : '正在重新加载页面（当前未开始，不会自动刷课）...');
       window.parent.location.reload();
     };
 
     let startHandler = null;
     let running = false;
-    const invokeStart = () => {
+    const invokeStart = (userInitiated = false) => {
       if (running) {
         log('已在刷课中，忽略重复启动');
         return;
       }
+      if (userInitiated) Store.setUserArmed(true);
       StopGate.reset();
       running = true;
       log('启动中...');
@@ -950,10 +961,10 @@
       error,
       setStartHandler(fn) {
         startHandler = fn;
-        ui.btnStart.onclick = invokeStart;
+        ui.btnStart.onclick = () => invokeStart(true);
       },
       start() {
-        invokeStart();
+        invokeStart(false);
       },
       resetStartButton(text = '开始刷课') {
         ui.btnStart.innerText = text;
@@ -2601,6 +2612,7 @@ ${ocrText}
       Store.clearUnfinishedQueue();
       Store.clearPendingAutoStart();
       Store.setQueueTabResume(false);
+      Store.setUserArmed(false);
       this.panel.resetStartButton('本轮结束');
     }
   }
@@ -3847,13 +3859,18 @@ ${ocrText}
       const pendingAutoStart = Store.getPendingAutoStart();
       const currentClassroomId = Utils.getCurrentClassroomId();
       const activeQueue = Store.getUnfinishedQueue();
+      // 只有用户在当前标签页亲手点过“开始刷课”才允许跨页面续跑；旧断点/旧恢复标记一律不自动启动
+      const userArmed = Store.hasUserArmed();
       if (
-        (Boolean(activeQueue?.current) && Store.hasQueueTabResume())
-        || (
-          pendingAutoStart
-          && Utils.isSupportedLearningPage()
-          && currentClassroomId
-          && pendingAutoStart.classroomId === currentClassroomId
+        userArmed
+        && (
+          (Boolean(activeQueue?.current) && Store.hasQueueTabResume())
+          || (
+            pendingAutoStart
+            && Utils.isSupportedLearningPage()
+            && currentClassroomId
+            && pendingAutoStart.classroomId === currentClassroomId
+          )
         )
       ) {
         panel.log(activeQueue?.current && Store.hasQueueTabResume()
