@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         雨课堂刷课助手（未完成队列与PPT增强版）
 // @namespace    https://github.com/DANZIPIZI/yuketang-jiaoben-mod
-// @version      3.0.17
-// @description  基于 Niuwh/yuketang-jiaoben 二次修改：支持雨课堂“未完成”列表逐项处理，可选只处理“计分”项并跳过选学；PPT 自动翻阅（1.5s/页）与原生进度上报、内嵌视频播放、已完成跳过与异常自动恢复
+// @version      3.0.18
+// @description  基于 Niuwh/yuketang-jiaoben 二次修改：支持雨课堂“未完成”列表逐项处理，可选只处理“计分”项并跳过选学，自动跳过“上课中”的课堂；PPT 自动翻阅（1.5s/页）与原生进度上报、内嵌视频播放、已完成跳过与异常自动恢复
 // @author       DANZIPIZI（改自风之子）
 // @license      GPL-3.0-only
 // @homepageURL  https://github.com/DANZIPIZI/yuketang-jiaoben-mod
@@ -50,7 +50,7 @@
 
   // ---- 脚本配置，用户可修改 ----
   const Config = {
-    version: '3.0.17',    // 版本号
+    version: '3.0.18',    // 版本号
     playbackRate: 2,      // 视频播放倍速
     pptInterval: 1500,    // PPT每页停留时间（毫秒）
     unfinishedRefreshDelay: 1500,  // 完成后未完成列表尚未同步时，每次自动刷新前的等待（毫秒）
@@ -2318,8 +2318,12 @@ ${ocrText}
         const arrow = element.querySelector('.unfinished-study__arrow');
         const title = this.normalizeText(titleElement?.innerText ?? titleElement?.textContent ?? '');
         const type = this.normalizeText(typeElement?.innerText ?? typeElement?.textContent ?? '');
+        const statusText = this.normalizeText(statusElement?.innerText ?? statusElement?.textContent ?? '');
         // 雨课堂只在 is_score=true 的条目上渲染 .unfinished-study__score-tag（文案“计分”）；其余即选学/非计分项
         const scored = Boolean(scoreTag);
+        // 正在进行的课堂：状态区显示绿色“上课中”（英文端 In Class），右侧不是页数进度；不能等它结束，直接跳过
+        const ongoingClass = /上课中|正在上课|In Class/i.test(statusText)
+          || /ongoing|in-class|lesson-going|is-going/i.test(String(element.className || ''));
         const rawKey = String(titleElement?.getAttribute('data-title-key') || '').trim();
         let key = rawKey || `fallback:${type}|${title}|${index}`;
         if (usedKeys.has(key)) {
@@ -2335,7 +2339,7 @@ ${ocrText}
           statusElement.classList.contains('unfinished-study__item-status--done')
           || statusElement.classList.contains('unfinished-study__item-status--success')
         ));
-        items.push({ key, title, type, scored, locked, done, element, arrow, index });
+        items.push({ key, title, type, scored, ongoingClass, locked, done, element, arrow, index });
       });
       return items;
     }
@@ -2418,6 +2422,10 @@ ${ocrText}
             state.skipped = state.skipped.filter(key => key !== previous.key);
             Store.setUnfinishedQueue(state);
             this.panel.log(`✅ 未完成列表已刷新并确认完成：${previous.type ? `[${previous.type}] ` : ''}${previous.title || previous.key}`);
+          } else if (stillThere.ongoingClass) {
+            state.current = null;
+            Store.setUnfinishedQueue(state);
+            this.panel.log(`⏭️ 检测到正在上课的课堂「${previous.title || previous.key}」，已跳过，继续下一项`);
           } else if (onlyScore && !stillThere.scored) {
             state.current = null;
             Store.setUnfinishedQueue(state);
@@ -2490,10 +2498,15 @@ ${ocrText}
         }
 
         const unlocked = items.filter(item => !item.locked && !item.done);
-        const candidates = onlyScore ? unlocked.filter(item => item.scored) : unlocked;
+        const ongoingCount = unlocked.filter(item => item.ongoingClass).length;
+        if (ongoingCount > 0) this.panel.log(`⏭️ 检测到 ${ongoingCount} 个正在上课的课堂（状态：上课中），自动跳过`);
+        const candidates = unlocked.filter(item => !item.ongoingClass && (!onlyScore || item.scored));
         if (!candidates.length) {
           const completedCount = state.completed.length;
-          if (onlyScore) {
+          if (ongoingCount > 0) {
+            const electiveCount = unlocked.filter(item => !item.ongoingClass && !item.scored).length;
+            this.panel.log(`✅ 正在上课的 ${ongoingCount} 个课堂已跳过${onlyScore && electiveCount > 0 ? `，另跳过 ${electiveCount} 个选学/非计分项` : ''}，其余没有待处理项`);
+          } else if (onlyScore) {
             const electiveCount = unlocked.filter(item => !item.scored).length;
             this.panel.log(electiveCount > 0
               ? `✅ 已开启“只刷计分项”：计分项已处理完，跳过 ${electiveCount} 个选学/非计分项`
@@ -2512,6 +2525,10 @@ ${ocrText}
         if (!next) {
           next = candidates[0];
           state.attempts[next.key] = 0;
+        }
+        if (next.ongoingClass) {
+          this.panel.log(`⏭️ 「${next.title || next.key}」正在上课中，跳过并继续下一项`);
+          continue;
         }
 
         const attempt = (state.attempts[next.key] || 0) + 1;
